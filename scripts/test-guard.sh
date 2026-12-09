@@ -13,6 +13,7 @@ PASS=0
 
 cleanup() {
   [ -n "${SERVER_PID:-}" ] && kill "$SERVER_PID" 2>/dev/null
+  [ -n "${SERVER2_PID:-}" ] && kill "$SERVER2_PID" 2>/dev/null
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -148,7 +149,7 @@ echo "$out" | grep -q 'nas     : ok' && { PASS=$((PASS + 1)); echo "  ok - 显�
 echo "2) --check：上报内容包含重启计划"
 CHECK_PORTS="2298:DSH" DRY_RUN=0 bash "$GUARD" --check >"$WORK/check.out"
 check "上报内容包含「重启计划: 已开启」" bash -c 'jq -r ".notify.notifications[] | select(.id==1) | .content" "$0" | grep -q "重启计划: 已开启"' "$WORK/result.json"
-check "上报内容包含下次检查时间" bash -c 'jq -r ".notify.notifications[] | select(.id==1) | .content" "$0" | grep -q "下次检查"' "$WORK/result.json"
+check "上报内容包含下次检查时间" bash -c 'jq -r ".notify.notifications[] | select(.id==1) | .content" "$0" | grep -q "下次 NAS 检查"' "$WORK/result.json"
 
 echo "3) --dry-run：写回 false 但不重启、不上报"
 before_notify="$(notify_put_count)"
@@ -207,10 +208,36 @@ exec /bin/date "$@"
 EOF
 chmod +x "$WORK/bin/date"
 out="$(FAKE_HH=15 FAKE_MM=12 PATH="$WORK/bin:$PATH" DRY_RUN=1 bash "$GUARD" --check)"
-check "15:12 时下次检查为 15:30" bash -c 'echo "$0" | grep -q "下次检查: 15:30"' "$out"
+check "15:12 时下次 NAS 检查为 15:30" bash -c 'echo "$0" | grep -q "下次 NAS 检查: 15:30"' "$out"
 out="$(FAKE_HH=23 FAKE_MM=45 PATH="$WORK/bin:$PATH" DRY_RUN=1 bash "$GUARD" --check)"
-check "23:45 时下次检查为 00:00" bash -c 'echo "$0" | grep -q "下次检查: 00:00"' "$out"
-check "install.sh 使用 */30 定时" grep -q '\*/30 \* \* \* \* root /usr/local/sbin/linuxrestart-guard' "$REPO_DIR/scripts/install.sh"
+check "23:45 时下次 NAS 检查为 00:00" bash -c 'echo "$0" | grep -q "下次 NAS 检查: 00:00"' "$out"
+check "install.sh 使用 */30 NAS 检查" grep -q '\*/30 \* \* \* \* root /usr/local/sbin/linuxrestart-guard --check' "$REPO_DIR/scripts/install.sh"
+check "install.sh 使用 */5 重启检查" grep -q '\*/5 \* \* \* \* root /usr/local/sbin/linuxrestart-guard --restart-check' "$REPO_DIR/scripts/install.sh"
+
+echo "12) --restart-check：开关关闭时完全静默（不写日志、不提交任何仓库）"
+before_log="$(wc -l <"$WORK/guard.log" 2>/dev/null || echo 0)"
+before_state="$(state_put_count)"
+before_notify="$(notify_put_count)"
+DRY_RUN=0 bash "$GUARD" --restart-check
+check "未开启时不写 state.json" test "$before_state" = "$(state_put_count)"
+check "未开启时不写 notify 仓库" test "$before_notify" = "$(notify_put_count)"
+check "未开启时不写日志" test "$before_log" = "$(wc -l <"$WORK/guard.log" 2>/dev/null || echo 0)"
+
+echo "13) --restart-check：开关开启时写回 false 并重启（不写 notify）"
+printf '%s' '{"power": true, "updated_at": "2026-01-02T00:00:00Z"}' >"$WORK/state2.json"
+PORT2=$((PORT + 1))
+python3 "$WORK/mock_github.py" "$WORK/state2.json" "$WORK/notify2.json" "$WORK/result2.json" "$PORT2" &
+SERVER2_PID=$!
+for _ in $(seq 1 50); do
+  curl -s -o /dev/null "http://127.0.0.1:$PORT2/repos/o/r/contents/state.json" && break
+  sleep 0.1
+done
+API_BASE="http://127.0.0.1:$PORT2" REBOOT_CMD=/bin/true DRY_RUN=0 bash "$GUARD" --restart-check
+check "state.json 写回 power=false" bash -c 'jq -e ".state.power == false" "$0" >/dev/null' "$WORK/result2.json"
+check "记录 last_reboot_at" bash -c 'jq -e ".state.last_reboot_at != null" "$0" >/dev/null' "$WORK/result2.json"
+check "未写 notify 仓库（5 分钟检查不产生 notify 提交）" bash -c '[ "$(jq -r ".puts.notify // 0" "$0")" = "0" ]' "$WORK/result2.json"
+check "日志记录已提交重启" grep -q '重启命令已提交' "$WORK/guard.log"
+kill "$SERVER2_PID" 2>/dev/null
 
 echo
 if [ -n "${FAILED:-}" ]; then

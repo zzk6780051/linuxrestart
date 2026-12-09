@@ -147,7 +147,7 @@ function beijingStamp() {
 
 const REBOOT_ON_TEXT =
   "🔄 网页开关已开启 · __TIME__<br><br>已把重启请求写入 state.json，等待 NAS 定时任务执行。<br>" +
-  "🔄 重启计划: 已开启 — 约 1 小时内重启本机<br><br>如需取消，请在页面上关闭开关，本轮就不会重启。<br>" +
+  "🔄 重启计划: 已开启 — 约 5 分钟内重启本机（NAS 每 5 分钟检查一次）<br><br>如需取消，请在页面上关闭开关，下轮检查就不会重启。<br>" +
   "🤖 由网页开关自动上报";
 const REBOOT_OFF_TEXT =
   "⏸️ 网页开关已关闭 · __TIME__<br><br>已取消重启计划，本轮不会重启。<br>" +

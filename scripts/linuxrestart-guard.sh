@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 #
-# linuxrestart-guard —— 每 30 分钟运行一次（cron），做两件事：
-#   1) 检查本机（NAS）状态：负载 / 内存 / 磁盘 / 温度 / 关键端口，把结果作为 id=1
-#      的通知写入 notify 仓库的 data.json（NOTIFY_ENABLED=1 时），供「实时通知中心」展示；
-#   2) 检查 GitHub 仓库中的 state.json：power = true 时先把状态写回 false（记录
-#      last_reboot_at），校验通过后再重启本机。
+# linuxrestart-guard —— 两个 cron 任务：
+#   1) 每 5 分钟（--restart-check）：只读 GitHub 上的 state.json 判断是否要重启；
+#      未开启时完全静默（不写日志、不写任何仓库、不产生 git 提交）；
+#      power=true 时先把状态写回 false 并校验通过，再重启本机；
+#   2) 每 30 分钟（--check）：检查本机（NAS）状态——负载 / 内存 / 磁盘 / 温度 /
+#      关键端口，把结果作为 id=1 的通知写入 notify 仓库的 data.json，供「实时通知中心」展示。
 #
 # 关键设计：一定先写回 false 并校验成功，才执行重启，避免重启后状态仍是 true
 # 造成无限重启循环。写回失败时宁可放弃本次重启。
 #
 # 用法：
-#   linuxrestart-guard             正常检查（cron 调用）
-#   linuxrestart-guard --check     只做 NAS 健康检查/上报
+#   linuxrestart-guard --restart-check  只检查是否要重启（每 5 分钟 cron 调用；不写日志/不上报）
+#   linuxrestart-guard --check     只做 NAS 健康检查/上报（每 30 分钟 cron 调用）
 #   linuxrestart-guard --dry-run   只做检查/写回，不真正重启（也不上报通知）
 #   linuxrestart-guard --status    只打印当前状态
 #   linuxrestart-guard --boot      开机后（@reboot）先等待网络就绪，再跑一次 --check（失败自动重试）
@@ -58,6 +59,7 @@ for arg in "$@"; do
   case "$arg" in
     --status | -s) MODE="status" ;;
     --check | -c) MODE="check" ;;
+    --restart-check | -r) MODE="restart" ;;
     --boot | -b) MODE="boot" ;;
     --dry-run | -n) DRY_RUN=1 ;;
     --help | -h)
@@ -438,13 +440,13 @@ next_check_time() {
 # 重启计划行：根据 state.json 的 power 生成提示，并附下次检查时间
 build_reboot_plan() {
   case "$POWER" in
-    true) REBOOT_PLAN_LINE="🔄 重启计划: 已开启 — 本机将在本轮检查中重启（约 1 小时内）" ;;
+    true) REBOOT_PLAN_LINE="🔄 重启计划: 已开启 — 本机将在 5 分钟内重启" ;;
     false) REBOOT_PLAN_LINE="⏸️ 重启计划: 未开启 — 不会重启" ;;
     *) REBOOT_PLAN_LINE="❔ 重启计划: 未知 — 读取 state.json 失败" ;;
   esac
   local next_check
   next_check="$(next_check_time)"
-  REBOOT_PLAN_LINE+="<br>⏰ 下次检查: ${next_check}（每 30 分钟）"
+  REBOOT_PLAN_LINE+="<br>⏰ 下次 NAS 检查: ${next_check}（每 30 分钟）<br>⏱️ 重启检查: 每 5 分钟（无变化时不写入任何仓库）"
 }
 
 plan_plain() { printf '%s' "$REBOOT_PLAN_LINE" | sed 's/<br>/ ／ /g'; }
@@ -492,6 +494,46 @@ if [ "$MODE" = "boot" ]; then
     fi
   done
   log "WARN: 开机检查多次失败，放弃（下一次整点 cron 检查仍会执行）"
+  exit 0
+fi
+
+# ---------------- 每 5 分钟的重启检查（--restart-check）----------------
+# 只读 state.json：未开启时完全静默、不写日志、不写任何仓库、不产生 git 提交。
+# 仅在 power=true（真正需要重启）时写回一次 false（否则重启后会无限循环），然后重启；
+# 本模式不写 notify 仓库（NAS 上报由每 30 分钟的 --check 负责）。
+if [ "$MODE" = "restart" ]; then
+  if ! fetch_state; then
+    log "WARN: 重启检查读取 state.json 失败，跳过本轮"
+    exit 1
+  fi
+  POWER="$(printf '%s' "$STATE_JSON" | jq -r 'if .power == true then "true" else "false" end')"
+  UPDATED="$(printf '%s' "$STATE_JSON" | jq -r '.updated_at // "-"')"
+  if [ "$POWER" != "true" ]; then
+    exit 0
+  fi
+
+  log "检测到 power=true（updated_at=$UPDATED），5 分钟重启检查触发"
+  if ! write_off; then
+    log "ERROR: 写回关闭状态失败，本次不重启（下一轮 5 分钟检查会重试）"
+    exit 1
+  fi
+  if [ "$DRY_RUN" = "1" ]; then
+    log "DRY_RUN=1，跳过实际重启"
+    exit 0
+  fi
+
+  log "准备重启：sync 后执行 $REBOOT_CMD"
+  sync
+  if [ -x "$REBOOT_CMD" ] || command -v "$REBOOT_CMD" >/dev/null 2>&1; then
+    "$REBOOT_CMD" >>"$LOG_FILE" 2>&1 || {
+      log "ERROR: 重启命令执行失败: $REBOOT_CMD"
+      exit 1
+    }
+  else
+    log "ERROR: 重启命令不存在: $REBOOT_CMD"
+    exit 1
+  fi
+  log "重启命令已提交（state.json 已写回 false）"
   exit 0
 fi
 

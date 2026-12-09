@@ -1,8 +1,10 @@
 # Linux Restart
 
 一个「远程重启开关」：网页上只有一个按钮，开关状态写入 GitHub 仓库里的 `state.json`；
-NAS 上的定时任务**每 30 分钟**检查一次，若为开启状态则**先把状态写回关闭，再重启本机**。
-同一个定时任务还会每 30 分钟检查一次 NAS 状态，并写入 [notify 仓库](https://github.com/zzk6780051/notify)
+NAS 上的定时任务**每 5 分钟**检查一次开关：若为开启状态则**先把状态写回关闭，再重启本机**。
+这个 5 分钟检查在开关关闭时**完全静默**——不写日志、不写任何仓库、不产生任何 git 提交；
+只有真正触发重启时才会写回一次 `state.json`（否则重启后会无限循环）。
+另一个定时任务**每 30 分钟**检查一次 NAS 状态，并写入 [notify 仓库](https://github.com/zzk6780051/notify)
 `data.json` 的 `id=1` 通知（「实时通知中心」页面展示）。
 
 ```
@@ -37,7 +39,7 @@ NAS 上的定时任务**每 30 分钟**检查一次，若为开启状态则**先
 | `functions/api/state.js` | Cloudflare Pages Function：读写 GitHub 状态文件 |
 | `state.json` | 开关状态（由页面/守护脚本提交更新） |
 | `../install.sh` | **一键安装 / 重装**（放在仓库上一级目录，如 `/vol2/1000/应用/应用/install.sh`；备份 → 装脚本 → 配置 → cron → 自检 → 校验） |
-| `scripts/linuxrestart-guard.sh` | NAS 端守护脚本（cron 每 30 分钟执行，含 NAS 状态上报） |
+| `scripts/linuxrestart-guard.sh` | NAS 端守护脚本（每 5 分钟检查重启，每 30 分钟做 NAS 状态上报） |
 | `scripts/install.sh` | 底层安装脚本（写 cron、日志、配置模板；由 `install.sh` 调用） |
 | `scripts/test-api.mjs` | API 逻辑单测（mock GitHub） |
 | `scripts/test-guard.sh` | 守护脚本 dry-run 测试（mock GitHub） |
@@ -112,11 +114,13 @@ sudo bash /vol2/1000/应用/应用/install.sh
 - 每次安装都会刷新该快照，所以之后换 token 也只需重跑一次 `install.sh`
 - 若 `/vol2` 也被清空：重新 `git clone` 本仓库后，执行 `sudo bash scripts/install.sh`，再按提示补 token
 
-会安装（每 30 分钟执行一次，重启检查 + NAS 状态上报；另加一条 `@reboot`，每次开机后自动上报一次 NAS 状态）：
+会安装（每 5 分钟检查是否重启；每 30 分钟做 NAS 状态上报；另加一条 `@reboot`，每次开机后自动上报一次 NAS 状态）：
 
 - `/usr/local/sbin/linuxrestart-guard`
 - `/etc/linuxrestart/linuxrestart.env`（权限 600，仅 root 可读）
-- `/etc/cron.d/linuxrestart`：`*/30 * * * * root /usr/local/sbin/linuxrestart-guard`（每小时 :00 和 :30）
+- `/etc/cron.d/linuxrestart`：
+  - `*/5  * * * * root /usr/local/sbin/linuxrestart-guard --restart-check`（每 5 分钟检查开关，不产生提交）
+  - `*/30 * * * * root /usr/local/sbin/linuxrestart-guard --check`（每小时 :00/:30 做 NAS 检查并上报）
 - `/var/log/linuxrestart.log` + logrotate
 
 然后填入 token（与 Cloudflare 里的可以用同一个）：
