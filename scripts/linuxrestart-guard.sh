@@ -27,6 +27,7 @@ fi
 
 LOG_FILE="${LOG_FILE:-/var/log/linuxrestart.log}"
 LOCK_FILE="${LOCK_FILE:-/run/linuxrestart.lock}"
+RESTART_LOCK_FILE="${RESTART_LOCK_FILE:-/run/linuxrestart-restart.lock}"
 API_BASE="${API_BASE:-https://api.github.com}"
 GITHUB_REPO="${GITHUB_REPO:-zzk6780051/linuxrestart}"
 BRANCH="${BRANCH:-main}"
@@ -105,8 +106,10 @@ if [ "$MODE" != "status" ] && [ "$MODE" != "boot" ]; then
   if [ -f "$LOG_FILE" ] && [ "$(stat -c%s "$LOG_FILE" 2>/dev/null || echo 0)" -gt 524288 ]; then
     mv -f "$LOG_FILE" "$LOG_FILE.1" 2>/dev/null || true
   fi
-  exec 9>"$LOCK_FILE" 2>/dev/null || {
-    log "跳过：无法打开锁文件 $LOCK_FILE"
+  lock_path="$LOCK_FILE"
+  [ "$MODE" = "restart" ] && lock_path="$RESTART_LOCK_FILE"
+  exec 9>"$lock_path" 2>/dev/null || {
+    log "跳过：无法打开锁文件 $lock_path"
     exit 0
   }
   if ! flock -n 9; then
