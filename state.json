@@ -1,1 +1,6 @@
-{"power":false,"updated_at":"2026-12-19T09:10:02Z","updated_by":"cron","last_reboot_at":"2026-12-19T09:10:02Z"}
+{
+  "power": true,
+  "updated_at": "2026-12-26T09:16:08.682Z",
+  "updated_by": "web",
+  "last_reboot_at": "2026-12-19T09:10:02Z"
+}
